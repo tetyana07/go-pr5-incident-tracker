@@ -1,195 +1,148 @@
-# go-pr5-incident-tracker
+# incident-tracker
 
 Практична робота №5 — «Розробка REST-сервісу на базі фреймворку Gin та СУБД PostgreSQL».
 
-Виконала: Бецанич Тетяна.
+Виконала: Бецанич Тетяна, група КН-41.
 
 ## Мета роботи
 
-Опанувати розробку вебсервісів на фреймворку `gin-gonic/gin` і роботу з `gin.Context`, застосувати декларативну валідацію DTO через теги `binding`, підключити PostgreSQL через ORM `GORM`, реалізувати хешування паролів `bcrypt` та випуск JWT-токенів (`golang-jwt/jwt/v5`), захистити приватні маршрути власним JWT Middleware та згенерувати інтерактивну документацію Swagger UI (`swaggo/swag`).
+Опанувати розробку вебсервісів на фреймворку Gin та роботу з `gin.Context`, застосувати декларативну валідацію DTO через теги `binding`, підключити PostgreSQL через ORM GORM з автоматичною міграцією таблиць, захистити паролі хешуванням `bcrypt`, реалізувати випуск підписаних JWT-токенів (`golang-jwt/jwt/v5`), закрити приватні маршрути кастомним JWT Middleware та згенерувати інтерактивну документацію API через Swagger UI (`swaggo/swag`). Предметна область — Incident Tracker API, сервіс обліку технічних інцидентів.
 
 ## Структура проєкту
 
 ```
 incident-tracker/
-├── go.mod
-├── main.go                 # підключення до БД, міграція, маршрути
+├── docs/                  # згенерована Swagger-документація
+├── dto/                   # структури запитів та відповідей
+├── handler/               # HTTP-обробники
+├── middleware/            # перевірка JWT
+├── models/                # моделі GORM (User, Incident)
+├── screenshots/
 ├── docker-compose.yml
-├── README.md
-├── docs/                   # документація Swagger (swag init)
-├── models/
-│   └── models.go           # моделі User та Incident
-├── dto/
-│   ├── dto.go              # DTO з тегами binding
-│   └── dto_test.go
-├── handler/
-│   ├── handler.go          # структура Handler, відповіді про помилки
-│   ├── auth.go             # register / login
-│   └── incident.go         # CRUD інцидентів
-├── middleware/
-│   ├── auth.go             # JWT Middleware
-│   └── auth_test.go
-└── screenshots/
+├── go.mod
+├── go.sum
+├── main.go
+└── README.md
 ```
 
 ## Що реалізовано
 
-- **Рівень 1. Gin, PostgreSQL та валідація DTO.** Підключення до PostgreSQL через GORM (`gorm.Open` і перевірка `Ping`), модель `Incident` (`ID`, `Title`, `Description`, `Priority`, `Status` зі значенням за замовчуванням `open`, `CreatedAt`) та авто-міграція `db.AutoMigrate`. `CreateIncidentDTO` має теги `binding`: `title` — обов'язкове, від 3 до 100 символів, `description` — обов'язкове, `priority` — `oneof=low medium high critical`. Обробник `POST /api/v1/incidents` читає тіло через `c.ShouldBindJSON`; при помилці валідації повертає `400` зі списком некоректних полів, при успіху — `201 Created`. `GET /api/v1/incidents` читає записи через `db.Find`.
-- **Рівень 2. Повний CRUD та автентифікація.** `GET /incidents/:id` (`c.Param("id")` і `db.First`, `404` якщо запису немає), `PATCH /incidents/:id/status` (статус з `oneof=open in_progress resolved closed`), `DELETE /incidents/:id` (`204 No Content`). Модель `User` має унікальний індекс на `email`, а `PasswordHash` — тег `json:"-"`, тому геш не потрапляє у відповіді. `POST /auth/register` хешує пароль через `bcrypt.GenerateFromPassword` і повертає `201` (якщо email уже є — `409`). `POST /auth/login` перевіряє пароль через `bcrypt.CompareHashAndPassword`, при помилці повертає `401`, а при успіху — `{"token": "..."}` з JWT на 24 години.
-- **Рівень 3. JWT Middleware та Swagger UI.** `AuthMiddleware(secretKey)` перевіряє заголовок `Authorization: Bearer <token>`, перевіряє підпис і строк дії токена та зберігає `userID` у контексті через `c.Set`. Якщо токена немає або він недійсний, запит переривається через `c.AbortWithStatusJSON(401, {"error": "Unauthorized access"})`. Публічні маршрути: `POST /auth/register`, `POST /auth/login`, `GET /incidents`, `GET /incidents/:id`. Захищені: `POST /incidents` (інцидент прив'язується до `userID` з токена), `PATCH /incidents/:id/status`, `DELETE /incidents/:id`. Ендпоінти описані анотаціями swag, документація доступна у Swagger UI з кнопкою **Authorize**.
+- **Підключення до PostgreSQL та міграція.** Сервіс підключається до бази через GORM (`gorm.io/driver/postgres`), перевіряє з'єднання через `Ping()` і виконує `AutoMigrate` для таблиць `users` та `incidents`. Параметри підключення беруться зі змінних середовища (`DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`, `JWT_SECRET`), а за їх відсутності використовуються значення за замовчуванням для локальної розробки.
+- **Реєстрація та вхід.** `POST /auth/register` створює користувача (`201 Created`), пароль зберігається у вигляді хешу `bcrypt`, а поле з хешем приховане від JSON-відповіді (`json:"-"`). `POST /auth/login` перевіряє пароль через `bcrypt.CompareHashAndPassword` і повертає підписаний JWT-токен із терміном дії 24 години (`200 OK`), а при неправильних даних — `401 Unauthorized`.
+- **Робота з інцидентами.** Створення, перегляд списку та окремого інциденту, зміна статусу і видалення. Новий інцидент отримує статус `open`, а в записі зберігається `user_id` автора.
+- **Авторизація через JWT.** Перегляд інцидентів (`GET`) відкритий для всіх, а створення, зміна статусу та видалення захищені Middleware `AuthMiddleware`. Токен передається в заголовку `Authorization: Bearer <token>`. Запит без токена або з недійсним токеном повертає `401 Unauthorized`.
+- **Валідація.** Некоректні дані повертають `400 Bad Request` у форматі `{"error": "Validation failed", "details": [{"field": ..., "message": ...}]}`. Правила описані тегами `binding`: `title` та `description` обов'язкові, `priority` має бути одним із `low`, `medium`, `high`, `critical`, а `status` при зміні — одним із `open`, `in_progress`, `resolved`, `closed`.
+- **Swagger.** Документація генерується з коментарів до `main.go` та хендлерів і доступна в браузері. Для захищених маршрутів у Swagger UI є кнопка **Authorize** (схема `BearerAuth`).
 
 ## Ендпоінти
 
-| Метод | Шлях | Доступ | Успіх | Помилки |
+| Метод | Шлях | Дія | Доступ | Успіх |
 |---|---|---|---|---|
-| POST | `/api/v1/auth/register` | публічний | 201 | 400, 409 |
-| POST | `/api/v1/auth/login` | публічний | 200 | 400, 401 |
-| GET | `/api/v1/incidents` | публічний | 200 | — |
-| GET | `/api/v1/incidents/{id}` | публічний | 200 | 400, 404 |
-| POST | `/api/v1/incidents` | JWT | 201 | 400, 401 |
-| PATCH | `/api/v1/incidents/{id}/status` | JWT | 200 | 400, 401, 404 |
-| DELETE | `/api/v1/incidents/{id}` | JWT | 204 | 400, 401, 404 |
-| GET | `/swagger/index.html` | публічний | 200 | — |
+| POST | `/api/v1/auth/register` | реєстрація користувача | публічний | 201 |
+| POST | `/api/v1/auth/login` | вхід, отримання JWT | публічний | 200 |
+| GET | `/api/v1/incidents` | список інцидентів | публічний | 200 |
+| GET | `/api/v1/incidents/{id}` | інцидент за ID | публічний | 200 |
+| POST | `/api/v1/incidents` | створити інцидент | JWT | 201 |
+| PATCH | `/api/v1/incidents/{id}/status` | змінити статус | JWT | 200 |
+| DELETE | `/api/v1/incidents/{id}` | видалити інцидент | JWT | 204 |
 
-Приклад помилки валідації (`priority: "urgent"`):
-
-```json
-{
-  "error": "Validation failed",
-  "details": [
-    { "field": "priority", "message": "must be one of: low medium high critical" }
-  ]
-}
-```
+Типові помилки: `400` (валідація), `401` (немає або недійсний токен), `404` (інцидент не знайдено).
 
 ## Вимоги
 
 - Go 1.22 або новіший
+- Docker (для запуску PostgreSQL) або власний сервер PostgreSQL
 - Visual Studio Code з розширенням Go
-- Docker (для PostgreSQL)
-- `curl` (у PowerShell — `curl.exe`), Postman або Thunder Client
+- `curl` (у PowerShell потрібно викликати `curl.exe`)
 
 ## Запуск
 
-Запуск PostgreSQL у Docker:
+Запуск бази даних і сервера:
 
 ```
-docker run -d --name postgres-dev -e POSTGRES_PASSWORD=postgres -p 5432:5432 postgres:alpine
-```
-
-Встановлення залежностей і запуск сервера:
-
-```
+docker compose up -d
 go mod tidy
 go run .
 ```
 
-Запуск із детектором стану гонитви:
+За потреби параметри підключення можна задати змінними середовища (PowerShell):
 
 ```
-go run -race .
+$env:DB_PASSWORD = "<пароль>"
+$env:JWT_SECRET = "<секрет>"
+go run .
 ```
 
-Генерація Swagger-документації:
-
-```
-go install github.com/swaggo/swag/cmd/swag@latest
-swag init
-```
-
-Swagger UI: http://localhost:8080/swagger/index.html
-
-За замовчуванням сервіс підключається до `localhost:5432` (користувач і пароль `postgres`). Налаштування можна змінити змінними середовища `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`, а секрет для JWT — змінною `JWT_SECRET`.
+Після запуску Swagger UI доступний за адресою http://localhost:8080/swagger/index.html.
 
 Для завершення роботи сервера натисніть `Ctrl+C`.
 
-## Тести
-
-```
-go test -race ./...
-```
-
-Перевіряються `AuthMiddleware` (без токена, недійсний токен, прострочений токен, чужий підпис, неправильний префікс, дійсний токен) та валідація DTO.
-
 ## Перевірка через curl
 
-Усі приклади розраховані на PowerShell (`curl.exe`). JSON передається через конвеєр (`--data-binary "@-"`), тому лапки не ламаються.
+У PowerShell тіло запиту береться в одинарні лапки.
 
-Реєстрація та вхід (токен зберігається у змінну `$token`):
-
-```
-'{"email":"engineer@company.internal","password":"SuperSecretPassword123"}' | curl.exe -i -X POST http://localhost:8080/api/v1/auth/register -H "Content-Type: application/json" --data-binary "@-"
-'{"email":"engineer@company.internal","password":"SuperSecretPassword123"}' | curl.exe -i -X POST http://localhost:8080/api/v1/auth/login -H "Content-Type: application/json" --data-binary "@-"
-$token = ('{"email":"engineer@company.internal","password":"SuperSecretPassword123"}' | curl.exe -s -X POST http://localhost:8080/api/v1/auth/login -H "Content-Type: application/json" --data-binary "@-" | ConvertFrom-Json).token
-```
-
-Створення інциденту з токеном та перегляд:
+Реєстрація та вхід:
 
 ```
-'{"title":"Overheating on Gateway-01","description":"Core temperature reached 85C","priority":"critical"}' | curl.exe -i -X POST http://localhost:8080/api/v1/incidents -H "Content-Type: application/json" -H "Authorization: Bearer $token" --data-binary "@-"
-curl.exe -i http://localhost:8080/api/v1/incidents
-curl.exe -i http://localhost:8080/api/v1/incidents/1
+curl.exe -i -X POST http://localhost:8080/api/v1/auth/register -H "Content-Type: application/json" -d '{"email":"test@example.com","password":"123456"}'
+curl.exe -i -X POST http://localhost:8080/api/v1/auth/login -H "Content-Type: application/json" -d '{"email":"test@example.com","password":"123456"}'
 ```
 
-Валідація (невалідний пріоритет, `400`):
+Токен із відповіді зберігається у змінну:
 
 ```
-'{"title":"Overheating on Gateway-01","description":"Core temperature reached 85C","priority":"urgent"}' | curl.exe -i -X POST http://localhost:8080/api/v1/incidents -H "Content-Type: application/json" -H "Authorization: Bearer $token" --data-binary "@-"
+$t = "<токен із відповіді>"
 ```
 
-Зміна статусу та видалення:
+Життєвий цикл інциденту:
 
 ```
-'{"status":"in_progress"}' | curl.exe -i -X PATCH http://localhost:8080/api/v1/incidents/1/status -H "Content-Type: application/json" -H "Authorization: Bearer $token" --data-binary "@-"
-curl.exe -i -X DELETE http://localhost:8080/api/v1/incidents/1 -H "Authorization: Bearer $token"
-curl.exe -i http://localhost:8080/api/v1/incidents/1
+curl.exe -i -X POST http://localhost:8080/api/v1/incidents -H "Content-Type: application/json" -H "Authorization: Bearer $t" -d '{"title":"Server down","description":"No response","priority":"high"}'
+curl.exe -i -X PATCH http://localhost:8080/api/v1/incidents/3/status -H "Content-Type: application/json" -H "Authorization: Bearer $t" -d '{"status":"in_progress"}'
+curl.exe -i -X DELETE http://localhost:8080/api/v1/incidents/3 -H "Authorization: Bearer $t"
+curl.exe -i http://localhost:8080/api/v1/incidents/3
 ```
 
-Доступ без токена та з недійсним токеном (`401`):
+Перевірка захисту та валідації:
 
 ```
-curl.exe -i -X DELETE http://localhost:8080/api/v1/incidents/1
-curl.exe -i -X DELETE http://localhost:8080/api/v1/incidents/1 -H "Authorization: Bearer invalid.token.value"
+curl.exe -i -X POST http://localhost:8080/api/v1/incidents -H "Content-Type: application/json" -d '{"title":"Server down","description":"No response","priority":"high"}'
+curl.exe -i -X POST http://localhost:8080/api/v1/incidents -H "Content-Type: application/json" -H "Authorization: Bearer $t" -d '{"title":"Server down","description":"No response","priority":"urgent"}'
+curl.exe -i -X POST http://localhost:8080/api/v1/incidents -H "Content-Type: application/json" -H "Authorization: Bearer $t" -d '{"title":"","priority":"low"}'
 ```
 
 ## Результат
 
-### PostgreSQL у Docker
+### Реєстрація користувача та вхід (`201 Created`, `200 OK`)
 
-![docker](screenshots/01-docker-postgres.png)
+JWT-токен у відповіді на скриншоті приховано.
 
-### Сервер: запуск, підключення до БД, авто-міграція та маршрути Gin
+![register-login](screenshots/01-register-login.png)
 
-![server](screenshots/02-server-start.png)
+### Запуск сервера: підключення до PostgreSQL, автоміграція, список роутів
 
-### Реєстрація та вхід: отримання JWT
+![server-start](screenshots/07-server-start.png)
 
-![auth](screenshots/03-register-login.png)
+### Життєвий цикл інциденту: Create → Update → Delete → Read (`404`)
 
-### Валідація: невалідний пріоритет повертає `400`
+![lifecycle](screenshots/02-incident-lifecycle.png)
 
-![validation](screenshots/04-validation-400.png)
+### Захист маршруту без токена (`401`) та валідація поля `priority` (`400`)
 
-### Створення інциденту з токеном (`201`) та перегляд списку
+![401-400](screenshots/03-401-and-400-priority.png)
 
-![create](screenshots/05-create-and-list.png)
+### Валідація обов'язкових полів (`400`)
 
-### Зміна статусу, видалення (`204`) та повторне читання (`404`)
+![required](screenshots/04-400-required-fields.png)
 
-![lifecycle](screenshots/06-patch-delete.png)
+### Swagger UI: перевірка захищеного маршруту без авторизації
 
-### Блокування без токена та з недійсним токеном (`401`)
+![swagger](screenshots/05-swagger.png)
 
-![unauthorized](screenshots/07-unauthorized-401.png)
+### Swagger UI: авторизація через Authorize та створення інциденту (`201 Created`)
 
-### Swagger UI
+У полі Authorize вводиться `Bearer <токен>`; сам токен на скриншоті приховано.
 
-![swagger](screenshots/08-swagger-ui.png)
+![swagger-authorized](screenshots/06-swagger-authorize-201.png)
 
-### Swagger UI: авторизація через кнопку Authorize та успішний запит
-
-![swagger-auth](screenshots/09-swagger-authorize.png)
-
-### Лог сервера та тести з `-race`
-
-![tests](screenshots/10-server-log-and-tests.png)
+> **Примітка.** Після видалення інциденту його ID повторно не видається, тому в наступних запитах використовується новий ID, отриманий у відповіді на `POST`.
